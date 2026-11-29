@@ -4,6 +4,8 @@ from pathlib import Path
 import unittest
 import yaml
 
+from dco_checker.transport import Transport
+
 ROOT = Path(__file__).parents[1]
 EXPRESSION = re.compile(r'^\$\{\{\s*.+?\s*\}\}$', re.DOTALL)
 
@@ -94,6 +96,8 @@ class WorkflowContracts(unittest.TestCase):
                 self.assertEqual(workflow['permissions'],
                                  {'contents': 'read','pull-requests': 'read','actions': 'read','checks': 'write','statuses': 'write'})
                 self.assertEqual(workflow['jobs']['certify']['runs-on'], 'ubuntu-24.04')
+                budget_seconds = Transport('test-token', clock=lambda: 0).deadline
+                self.assertGreater(workflow['jobs']['certify']['timeout-minutes'] * 60, budget_seconds)
                 self.assertEqual(workflow['jobs']['certify']['if'],
                     "(github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && github.actor != 'dependabot[bot]')) && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')")
 

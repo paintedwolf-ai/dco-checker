@@ -46,11 +46,12 @@ limit: each 100-commit page is evaluated in full, and commit bodies are released
 the scan advances. Duplicate OIDs, inconsistent totals, missing pages, and a missing
 head refuse certification; a signed prefix can never certify a truncated PR.
 Deterministic tests cover signed and unsigned histories through 10,001 commits.
-API rate limits, the action's ten-minute HTTP budget (including terminal publication),
+API rate limits, the action's 25-minute HTTP budget (including terminal publication),
 and the caller's job timeout still bound each execution. If those resources are
 exhausted, certification fails closed; recheck using manual dispatch after resolving
 the resource constraint. A release SHA remains immutable, so consumers must update
-their full-SHA pin to receive later improvements. Merge groups map their
+their full-SHA pin to receive later improvements. Update an existing caller's
+certification job timeout to 30 minutes. Merge groups map their
 complete structured queue ancestry to original member PRs, anchored at the
 protected branch head and corroborated by immutable Git parent edges. The event
 base may already contain earlier queued contributions; it is an ancestry
