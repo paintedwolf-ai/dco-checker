@@ -18,7 +18,7 @@ class APIError(Refused):
 
 
 class Transport:
-    def __init__(self, token, *, budget=600, timeout=20, opener=None, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, token, *, budget=25 * 60, timeout=20, opener=None, clock=time.monotonic, sleep=time.sleep):
         if not token or any(c.isspace() for c in token):
             raise Refused("GH_TOKEN must contain a GitHub Actions token")
         self.token, self.timeout = token, timeout
