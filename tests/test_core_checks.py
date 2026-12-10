@@ -40,6 +40,57 @@ def publisher(api, run_id=10, attempt=1):
 
 
 class ChecksTests(unittest.TestCase):
+    def hidden_check(self, unavailable):
+        api = API()
+        check = publisher(api)
+        check.start()
+        api.unlisted.add(1)
+        original = api.api
+        def read(path, payload=None, method=None):
+            if path.endswith("/check-runs/1") and method is None:
+                failure = unavailable()
+                if failure:
+                    raise failure
+            return original(path, payload, method)
+        api.api = read
+        sleeps = []
+        check.sleep = sleeps.append
+        return api, check, sleeps
+
+    def test_new_check_404_converges_without_replaying_creation(self):
+        missing = [APIError("unavailable", status=404), None]
+        api, check, sleeps = self.hidden_check(lambda: missing.pop(0))
+        self.assertEqual(check.authority()["id"], 1)
+        self.assertEqual(sleeps, [1])
+        self.assertEqual(api.posts, 1)
+        # Once observed, disappearance of that check fails immediately.
+        missing.append(APIError("gone", status=404))
+        with self.assertRaisesRegex(APIError, "gone"):
+            check.authority()
+        self.assertEqual(sleeps, [1])
+
+    def test_unresolved_404_expired_creation_and_permission_denial_refuse(self):
+        for code, expired, expected in [(404, False, [1, 2, 4, 8]), (404, True, []), (403, False, [])]:
+            with self.subTest(code=code, expired=expired):
+                api, check, sleeps = self.hidden_check(lambda: APIError("denied", status=code))
+                if expired:
+                    check.clock = lambda: check.visibility_until + 1
+                with self.assertRaisesRegex(APIError, "denied"):
+                    check.authority()
+                self.assertEqual(sleeps, expected)
+                self.assertEqual(api.posts, 1)
+
+    def test_late_newer_publisher_or_different_direct_id_refuses(self):
+        api, check, _ = self.hidden_check(lambda: APIError("unavailable", status=404))
+        check.sleep = lambda delay: publisher(api, run_id=11).start()
+        with self.assertRaises(Obsolete):
+            check.authority()
+        api, check, _ = self.hidden_check(lambda: None)
+        api.unlisted.add(9)
+        api.checks[0] = {**api.checks[0], "id": 9}
+        with self.assertRaisesRegex(Refused, "identity was lost"):
+            check.authority()
+
     def test_lost_post_response_reconciles_without_second_post(self):
         api = API()
         api.post_error = True

@@ -12,9 +12,10 @@ from . import Refused
 
 
 class APIError(Refused):
-    def __init__(self, message, ambiguous=False):
+    def __init__(self, message, ambiguous=False, *, status=None):
         super().__init__(message)
         self.ambiguous = ambiguous
+        self.status = status
 
 
 class Transport:
@@ -82,7 +83,7 @@ class Transport:
                 except ValueError:
                     pass
                 if not retryable or not transient or attempt == 3:
-                    raise APIError(message, ambiguous=method not in ("GET", "HEAD") and error.code >= 500) from None
+                    raise APIError(message, ambiguous=method not in ("GET", "HEAD") and error.code >= 500, status=error.code) from None
             except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError, http.client.HTTPException) as error:
                 message = f"{method} {path.split('?')[0]}: transport unavailable: {self.sanitize(error)}"
                 if not retryable or attempt == 3:

@@ -2,6 +2,8 @@
 POLICY_VERSION = "3"
 GATE_CONTEXT = "DCO-owned"
 AUDIT_NAME = "DCO audit"
+# Checks and status listings may lag a successful creation.
+SETTLE_DELAYS = (1, 2, 4, 8)
 
 
 class Refused(RuntimeError):

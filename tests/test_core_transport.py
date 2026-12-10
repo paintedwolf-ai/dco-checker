@@ -34,9 +34,10 @@ class TransportTests(unittest.TestCase):
     def test_permanent_errors_and_partial_json_are_actionable(self):
         opener = Mock()
         opener.open.side_effect = urllib.error.HTTPError("url", 403, "Forbidden", {"X-GitHub-Request-Id": "request123"}, io.BytesIO(b'permission denied'))
-        with self.assertRaisesRegex(APIError, "request123.*permission denied"):
+        with self.assertRaisesRegex(APIError, "request123.*permission denied") as caught:
             Transport("secret", opener=opener).request("repos/org/repo")
         self.assertEqual(opener.open.call_count, 1)
+        self.assertEqual(caught.exception.status, 403)
         opener.open.side_effect = [Response(b'{"errors":[{"message":"incomplete"}],"data":{}}')]
         with self.assertRaisesRegex(APIError, "GraphQL"):
             Transport("secret", opener=opener).request("graphql", {"query": "query{}"})
