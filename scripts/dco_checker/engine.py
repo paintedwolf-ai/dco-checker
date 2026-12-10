@@ -1,4 +1,5 @@
 """Certification state machine for direct, fallback, manual and queue events."""
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -155,8 +156,6 @@ def run(github, event_name, event, config, merges=None):
         if config.run_url != f"https://github.com/{github.repository}/actions/runs/{config.run_id}":
             raise Refused("Run URL must match the publishing repository and run ID")
         sha, members, group = select(github, event_name, event, config)
-        merges = merges or Merges(github.repository, getattr(getattr(github, "transport", None), "token", None),
-                                  [member["headRefOid"] for member in members])
         revalidate(github, sha, members, group)
         evidence = make_evidence(github.repository, sha, members, group, config.revision, config.caller_revision)
         # These immutable identifiers contain no credentials. Preserve the exact
@@ -176,8 +175,12 @@ def run(github, event_name, event, config, merges=None):
         if deadline is not None:
             transport.deadline = deadline - 60
         try:
-            for member in members:
-                results.extend(evaluate(commit, member["number"], merges) for commit in github.commits(member))
+            # An injected evidence provider belongs to its caller.
+            with (nullcontext(merges) if merges is not None else Merges(
+                github.repository, getattr(transport, "token", None), [member["headRefOid"] for member in members]
+            )) as evidence_store:
+                for member in members:
+                    results.extend(evaluate(commit, member["number"], evidence_store) for commit in github.commits(member))
             revalidate(github, sha, members, group)
         finally:
             if deadline is not None:

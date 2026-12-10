@@ -63,7 +63,7 @@ class MergeTests(unittest.TestCase):
 
     @property
     def merges(self):
-        return Merges("org/repo", None, [self.source.git("rev-parse", "HEAD")], remote=self.source.root.as_uri())
+        return self.enterContext(Merges("org/repo", None, [self.source.git("rev-parse", "HEAD")], remote=self.source.root.as_uri()))
 
     def test_a_clean_merge_is_identical_to_the_automatic_merge(self):
         oid, parents, tree = self.source.merge("main")
@@ -84,6 +84,31 @@ class MergeTests(unittest.TestCase):
         merges.git("remote", "set-url", "origin", self.source.root.joinpath("missing").as_uri())
         self.assertFalse(merges.clean(*later))
         self.assertTrue(merges.clean(*earlier))
+
+    def test_disjoint_queue_heads_share_one_fetch_and_release_the_store(self):
+        first = self.source.merge("main")
+        self.source.git("switch", "--quiet", "--orphan", "separate")
+        self.source.commit("new root", **{"value": "base"})
+        self.source.git("branch", "other-parent")
+        self.source.commit("left", **{"value": "left"})
+        self.source.git("switch", "--quiet", "other-parent")
+        self.source.commit("right", **{"value": "right"})
+        second = self.source.merge("separate", resolution={"value": "resolved"})
+
+        fetches = []
+        def run(command, **kwargs):
+            if command[3] == "fetch":
+                fetches.append(command[3:])
+            return subprocess.run(command, **kwargs)
+
+        heads = [first[0], second[0]]
+        with Merges("org/repo", None, heads, remote=self.source.root.as_uri(), run=run) as merges:
+            self.assertTrue(merges.clean(*first))
+            self.assertFalse(merges.clean(*second))
+            directory = Path(merges.directory)
+            self.assertTrue(directory.is_dir())
+        self.assertEqual(fetches, [["fetch", "--quiet", "--no-tags", "origin", *heads]])
+        self.assertFalse(directory.exists())
 
     def test_a_clean_merge_with_added_edits_is_not(self):
         oid, parents, tree = self.source.merge("main", extra={"c.txt": "slipped in\n"})
@@ -115,8 +140,10 @@ class MergeTests(unittest.TestCase):
         def run(command, **kwargs):
             calls.append((command, kwargs["env"]))
             return subprocess.CompletedProcess(command, 128 if "fetch" in command else 0, "", "")
-        with self.assertRaisesRegex(Refused, "could not read"):
-            Merges("org/repo", "secret-token", ["a" * 40], run=run).clean("a" * 40, ["b" * 40, "c" * 40], "d" * 40)
+        merges = Merges("org/repo", "secret-token", ["a" * 40], run=run)
+        with self.assertRaisesRegex(Refused, "fetch exited 128"), merges:
+            merges.clean("a" * 40, ["b" * 40, "c" * 40], "d" * 40)
+        self.assertFalse(Path(calls[0][0][2]).exists())
         self.assertTrue(all("secret-token" not in " ".join(command) for command, _ in calls))
         self.assertTrue(all(env["GIT_CONFIG_KEY_0"] == "http.extraheader" for _, env in calls))
 

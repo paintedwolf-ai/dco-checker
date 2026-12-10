@@ -23,6 +23,15 @@ class Merges:
         if not self.heads or not all(SHA.fullmatch(head) for head in self.heads):
             raise Refused("Merge evidence requires immutable PR heads")
         self.directory = None
+        self._temporary = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self._temporary is not None:
+            self._temporary.cleanup()
+            self._temporary = self.directory = None
 
     def git(self, *args, check=True):
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -35,12 +44,13 @@ class Merges:
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Refused("Git is unavailable for merge certification: " + type(error).__name__) from error
         if check and result.returncode:
-            raise Refused("Git could not read merge evidence: " + " ".join(args[:2]))
+            raise Refused(f"Git could not read merge evidence: {args[0]} exited {result.returncode}")
         return result
 
     def repository(self):
         if self.directory is None:
-            self.directory = tempfile.mkdtemp(prefix="dco-merges-")
+            self._temporary = tempfile.TemporaryDirectory(prefix="dco-merges-")
+            self.directory = self._temporary.name
             self.git("init", "--bare", "--quiet")
             self.git("remote", "add", "origin", self.remote)
             self.git("fetch", "--quiet", "--no-tags", "origin", *self.heads)
@@ -58,5 +68,5 @@ class Merges:
         if merged.returncode == 1:
             return False
         if merged.returncode:
-            raise Refused("Git could not merge the parents of " + oid[:12])
+            raise Refused(f"Git could not merge the parents of {oid[:12]}: merge-tree exited {merged.returncode}")
         return merged.stdout.split()[0] == tree
