@@ -1,8 +1,9 @@
 """A pending check identifies each execution; ambiguous writes are reconciled."""
 import json
 import re
+import time
 from urllib.parse import urlencode
-from . import AUDIT_NAME, Obsolete, POLICY_VERSION, Refused
+from . import AUDIT_NAME, Obsolete, POLICY_VERSION, Refused, SETTLE_DELAYS
 from .transport import APIError
 
 EXTERNAL = re.compile(r"^dco:v2:(\d+):(\d+):([0-9a-f]{64})$")
@@ -13,6 +14,11 @@ class Audit:
         self.github, self.sha, self.evidence, self.config = github, sha, evidence, config
         self.external_id = f"dco:v2:{config.run_id}:{config.attempt}:{evidence['digest']}"
         self.check = None
+        transport = getattr(github, "transport", None)
+        self.clock = getattr(transport, "clock", time.monotonic)
+        self.sleep = getattr(transport, "sleep", time.sleep)
+        self.visibility_until = 0
+        self.visibility_delays = iter(SETTLE_DELAYS)
 
     def output(self, title, summary):
         # GitHub Actions may attach custom checks to an existing app suite and
@@ -79,14 +85,28 @@ class Audit:
         The listing reports newer executions and duplicates but can omit a check
         created seconds earlier, so the identified check is read directly.
         """
-        listed = self.reconcile()
-        if listed is not None:
-            if listed["id"] != self.check["id"]:
+        check_id = self.check["id"]
+        while True:
+            identified = self.reconcile()
+            if identified is None:
+                try:
+                    identified = self.github.api(f"repos/{self.github.repository}/check-runs/{check_id}")
+                except APIError as error:
+                    if error.status != 404 or not self.visibility_until:
+                        raise
+                    delay = next(self.visibility_delays, None)
+                    transport = getattr(self.github, "transport", None)
+                    until = min(self.visibility_until, getattr(transport, "deadline", self.visibility_until))
+                    if delay is None or self.clock() + delay >= until:
+                        self.visibility_until = 0
+                        raise
+                    self.sleep(delay)
+                    continue
+            self.validate(identified)
+            if identified["id"] != check_id:
                 raise Refused("Pending check identity was lost")
-            return listed
-        identified = self.github.api(f"repos/{self.github.repository}/check-runs/{self.check['id']}")
-        self.validate(identified)
-        return identified
+            self.visibility_until = 0
+            return identified
 
     def start(self):
         existing = self.reconcile()
@@ -107,7 +127,10 @@ class Audit:
             self.check = self.reconcile()
             if self.check is None:
                 raise Refused("Check creation outcome is unknown; re-run certification to recover") from error
+            return  # reconcile validated the identified check
         self.validate(self.check)
+        # Only the exact new check with a verified creation response can lag.
+        self.visibility_until = self.clock() + 30
 
     def completed(self, check, payload):
         self.validate(check)

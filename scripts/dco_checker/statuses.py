@@ -1,13 +1,11 @@
 """Suite-independent required gate with execution identity and bounded capacity."""
 import re
 import time
-from . import GATE_CONTEXT, Obsolete, Refused
+from . import GATE_CONTEXT, Obsolete, Refused, SETTLE_DELAYS
 from .transport import APIError
 
 IDENTITY = re.compile(r"^dco:v2:(\d+):(\d+):([0-9a-f]{64})$")
 STATES = {"pending", "success", "failure", "error"}
-# The status listing can omit a status posted seconds earlier.
-SETTLE_DELAYS = (1, 2, 4, 8)
 
 
 class Gate:
@@ -120,8 +118,11 @@ class Gate:
     def finish(self, state, description):
         if self.own is None:
             raise Refused("Pending DCO gate identity was lost")
-        latest = self.settle(lambda: any(status["id"] == self.own["id"] for status in self.listed))
-        if latest is None or latest.get("target_url") != self.target_url:
+        def pending_visible():
+            return any(status["id"] == self.own["id"] for status in self.listed)
+
+        latest = self.settle(pending_visible)
+        if not pending_visible() or latest.get("target_url") != self.target_url:
             raise Refused("Pending DCO gate identity was lost")
         if latest["state"] == state:
             return

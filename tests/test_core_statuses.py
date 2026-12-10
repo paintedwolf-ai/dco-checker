@@ -53,6 +53,19 @@ def historical(api, count, state='success'):
 
 
 class GateTests(unittest.TestCase):
+    def test_equivalent_old_status_cannot_stand_in_for_unlisted_pending_id(self):
+        api = API()
+        selected = gate(api)
+        selected.start()
+        previous = selected.own
+        api.lagging = True
+        api.settles = False
+        selected.own = selected.post("pending", "replacement")
+        self.assertNotEqual(selected.own["id"], previous["id"])
+        with self.assertRaisesRegex(Refused, "identity was lost"):
+            selected.finish("success", "certified")
+        self.assertEqual([status["state"] for status in api.statuses], ["pending", "pending"])
+
     def test_pending_and_terminal_are_distinct_identified_records(self):
         api = API(); selected = gate(api)
         selected.start(); selected.finish('success', 'certified')
