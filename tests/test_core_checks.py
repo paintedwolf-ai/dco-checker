@@ -87,7 +87,7 @@ class ChecksTests(unittest.TestCase):
             check.authority()
         api, check, _ = self.hidden_check(lambda: None)
         api.unlisted.add(9)
-        api.checks[0]["id"] = 9
+        api.checks[0] = {**api.checks[0], "id": 9}
         with self.assertRaisesRegex(Refused, "identity was lost"):
             check.authority()
 
