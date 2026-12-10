@@ -2,8 +2,8 @@
 
 A merge whose tree equals Git's own conflict-free merge of its two parents adds no
 authored content. Any other merge carries a resolution or extra changes someone wrote,
-which a sign-off must certify. Objects come from a blob-less partial clone; blobs the
-merge reads are fetched on demand. The token travels as an HTTP header in Git's
+which a sign-off must certify. All objects reachable from the captured PR heads
+are fetched together before the first merge reconstruction. The token travels as an HTTP header in Git's
 environment, never in arguments.
 """
 import base64
@@ -16,9 +16,12 @@ from .evidence import SHA
 
 
 class Merges:
-    def __init__(self, repository, token, *, remote=None, run=subprocess.run, timeout=300):
+    def __init__(self, repository, token, heads, *, remote=None, run=subprocess.run, timeout=300):
         self.remote = remote or f"https://github.com/{repository}.git"
         self.token, self.run, self.timeout = token, run, timeout
+        self.heads = tuple(dict.fromkeys(heads))
+        if not self.heads or not all(SHA.fullmatch(head) for head in self.heads):
+            raise Refused("Merge evidence requires immutable PR heads")
         self.directory = None
 
     def git(self, *args, check=True):
@@ -40,8 +43,7 @@ class Merges:
             self.directory = tempfile.mkdtemp(prefix="dco-merges-")
             self.git("init", "--bare", "--quiet")
             self.git("remote", "add", "origin", self.remote)
-            self.git("config", "remote.origin.promisor", "true")
-            self.git("config", "remote.origin.partialclonefilter", "blob:none")
+            self.git("fetch", "--quiet", "--no-tags", "origin", *self.heads)
         return self.directory
 
     def clean(self, oid, parents, tree):
@@ -49,7 +51,6 @@ class Merges:
         if len(parents) != 2 or not all(SHA.fullmatch(value) for value in (oid, tree, *parents)):
             return False
         self.repository()
-        self.git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", oid)
         recorded = self.git("rev-list", "--parents", "-n", "1", oid).stdout.split()
         if recorded != [oid, *parents] or self.git("rev-parse", oid + "^{tree}").stdout.strip() != tree:
             raise Refused("Merge commit objects contradict API evidence")
