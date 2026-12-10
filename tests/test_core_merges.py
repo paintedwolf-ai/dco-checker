@@ -60,11 +60,30 @@ class MergeTests(unittest.TestCase):
         self.source.commit("main edit", **{"a.txt": "one main\n"})
         self.source.git("checkout", "--quiet", "feature")
         self.source.commit("feature edit", **{"b.txt": "two feature\n"})
-        self.merges = Merges("org/repo", None, remote="file://" + str(self.source.root))
+
+    @property
+    def merges(self):
+        return Merges("org/repo", None, [self.source.git("rev-parse", "HEAD")], remote=self.source.root.as_uri())
 
     def test_a_clean_merge_is_identical_to_the_automatic_merge(self):
         oid, parents, tree = self.source.merge("main")
         self.assertTrue(self.merges.clean(oid, parents, tree))
+
+    def test_captured_head_supplies_full_ancestry_after_remote_disappears(self):
+        earlier = self.source.merge("main")
+        self.source.git("checkout", "--quiet", "main")
+        self.source.commit("second main edit", **{"a.txt": "second main\n"})
+        self.source.git("checkout", "--quiet", "feature")
+        self.source.commit("second feature edit", **{"a.txt": "second feature\n"})
+        later = self.source.merge("main", resolution={"a.txt": "resolved\n"})
+        self.source.commit("PR tip", **{"tip.txt": "tip\n"})
+
+        merges = self.merges
+        self.assertTrue(merges.clean(*earlier))
+        # Subsequent reconstructions must have every blob even if fetching is impossible.
+        merges.git("remote", "set-url", "origin", self.source.root.joinpath("missing").as_uri())
+        self.assertFalse(merges.clean(*later))
+        self.assertTrue(merges.clean(*earlier))
 
     def test_a_clean_merge_with_added_edits_is_not(self):
         oid, parents, tree = self.source.merge("main", extra={"c.txt": "slipped in\n"})
@@ -81,7 +100,7 @@ class MergeTests(unittest.TestCase):
         self.source.git("checkout", "--quiet", "feature")
         self.source.git("merge", "--quiet", "--no-edit", "main", "third")
         self.assertFalse(self.merges.clean(*self.source.facts("HEAD")))
-        self.assertFalse(Merges("org/repo", None, run=self.fail).clean("a" * 40, ["b" * 40], "c" * 40))
+        self.assertFalse(Merges("org/repo", None, ["a" * 40], run=self.fail).clean("a" * 40, ["b" * 40], "c" * 40))
 
     def test_evidence_that_contradicts_the_objects_is_refused(self):
         oid, parents, tree = self.source.merge("main")
@@ -97,7 +116,7 @@ class MergeTests(unittest.TestCase):
             calls.append((command, kwargs["env"]))
             return subprocess.CompletedProcess(command, 128 if "fetch" in command else 0, "", "")
         with self.assertRaisesRegex(Refused, "could not read"):
-            Merges("org/repo", "secret-token", run=run).clean("a" * 40, ["b" * 40, "c" * 40], "d" * 40)
+            Merges("org/repo", "secret-token", ["a" * 40], run=run).clean("a" * 40, ["b" * 40, "c" * 40], "d" * 40)
         self.assertTrue(all("secret-token" not in " ".join(command) for command, _ in calls))
         self.assertTrue(all(env["GIT_CONFIG_KEY_0"] == "http.extraheader" for _, env in calls))
 

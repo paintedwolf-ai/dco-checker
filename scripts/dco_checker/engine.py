@@ -151,11 +151,12 @@ def make_evidence(repository, sha, members, group, revision, caller_revision):
 
 def run(github, event_name, event, config, merges=None):
     publisher, results, evidence = None, [], None
-    merges = merges or Merges(github.repository, getattr(getattr(github, "transport", None), "token", None))
     try:
         if config.run_url != f"https://github.com/{github.repository}/actions/runs/{config.run_id}":
             raise Refused("Run URL must match the publishing repository and run ID")
         sha, members, group = select(github, event_name, event, config)
+        merges = merges or Merges(github.repository, getattr(getattr(github, "transport", None), "token", None),
+                                  [member["headRefOid"] for member in members])
         revalidate(github, sha, members, group)
         evidence = make_evidence(github.repository, sha, members, group, config.revision, config.caller_revision)
         # These immutable identifiers contain no credentials. Preserve the exact

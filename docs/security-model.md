@@ -33,7 +33,8 @@ or changed root refuses certification. Missing or ambiguous evidence cannot
 certify a group.
 
 To tell a clean merge from one with authored resolutions, the checker fetches the
-merge commit into a temporary bare, blob-less partial clone and runs
+complete reachable objects for the captured PR heads into a temporary bare
+repository on the first merge requiring evidence. It then runs
 `git merge-tree --write-tree` on its parents. It runs with system and global Git
 configuration disabled, so no repository-supplied merge driver, hook or filter can
 execute; nothing from the PR is checked out or run. The token reaches Git only as
