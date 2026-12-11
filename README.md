@@ -35,6 +35,8 @@ head then wakes a fresh certification using the complete live open-PR inventory.
 Empty associations do not certify commits by themselves. Contradictory or malformed
 associations are rejected.
 Manual rechecks use the caller's `workflow_dispatch` with a ready PR number.
+If the requested PR is closed or a PR sharing its head is draft, the manual run
+fails without publishing a check. Automatic events can skip ineligible PRs.
 Checks UI rerun requests are not an action input; dispatch the workflow instead.
 
 ## Certification
