@@ -194,13 +194,13 @@ def run(github, event_name, event, config, merges=None):
         return 0 if conclusion == "success" else 1
     except Draft as error:
         print(str(error))
-        return 0 if publisher is None else 1
+        return 1 if event_name == "workflow_dispatch" or publisher is not None else 0
     except Obsolete as error:
         # A changed PR generation should fail its own pending check, but a newer
         # publisher has priority and prevents writing through reconcile().
         if publisher is None:
             print("Obsolete execution: " + str(error))
-            return 0
+            return 1 if event_name == "workflow_dispatch" else 0
         return fail(github, publisher, evidence, results, error)
     except (Refused, KeyError, TypeError, ValueError, AttributeError) as error:
         return fail(github, publisher, evidence, results, error)

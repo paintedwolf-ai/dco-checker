@@ -170,8 +170,18 @@ class ExecutionContracts(unittest.TestCase):
         self.assertIn('PR #2', github.checks[-1]['output']['summary'])
         github.members[1]['isDraft'] = True
         before = copy.deepcopy(github.writes)
-        self.assertEqual(self.execute(github, run_id=11), 0)
+        self.assertEqual(self.execute(github, run_id=11), 1)
         self.assertEqual(github.writes, before)
+
+    def test_ineligible_manual_target_fails_without_publication(self):
+        for target in (pull(draft=True), {**pull(), 'state': 'CLOSED'}, {**pull(), 'state': 'MERGED'}):
+            with self.subTest(target=target):
+                github = Consumer([target])
+                self.assertEqual(self.execute(github), 1)
+                self.assertEqual(github.writes, [])
+                payload = {'pull_request': {'number': 1, 'head': {'sha': target['headRefOid']}}}
+                self.assertEqual(self.execute(github, 'pull_request_target', payload), 0)
+                self.assertEqual(github.writes, [])
 
     def test_multi_member_queue_evaluates_originals_and_group_head(self):
         github = Consumer([pull(), pull(2)])
