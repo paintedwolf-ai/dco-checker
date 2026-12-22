@@ -1,12 +1,10 @@
 """A pending check identifies each execution; ambiguous writes are reconciled."""
 import json
-import re
 import time
 from urllib.parse import urlencode
-from . import AUDIT_NAME, Obsolete, POLICY_VERSION, Refused, SETTLE_DELAYS
+from . import AUDIT_NAME, POLICY_VERSION, Refused, SETTLE_DELAYS, Superseded
+from .statuses import IDENTITY
 from .transport import APIError
-
-EXTERNAL = re.compile(r"^dco:v2:(\d+):(\d+):([0-9a-f]{64})$")
 
 
 class Audit:
@@ -62,22 +60,66 @@ class Audit:
             check.get("external_id") != self.external_id):
             raise Refused("Check response does not match expected target, execution and GitHub Actions publisher")
 
-    def reconcile(self):
-        checks = self.inventory()
+    def identify(self, checks):
         for check in checks:
             if check.get("name") == AUDIT_NAME and (not isinstance(check.get("app"), dict) or check["app"].get("id") != 15368):
                 raise Refused("DCO check was published by an unexpected app")
-            match = EXTERNAL.fullmatch(check.get("external_id") or "")
-            if check.get("name") != AUDIT_NAME or not match:
-                continue
-            if (int(match[1]), int(match[2])) > (self.config.run_id, self.config.attempt):
-                raise Obsolete("A newer DCO execution superseded this invocation")
+            if check.get("name") == AUDIT_NAME and check.get("head_sha") != self.sha:
+                raise Refused("DCO audit belongs to another target")
         matching = [check for check in checks if check.get("external_id") == self.external_id]
         if len(matching) > 1:
             raise Refused("Duplicate checks for one execution; publication refused")
         if matching:
             self.validate(matching[0])
         return matching[0] if matching else None
+
+    def reconcile(self):
+        checks = self.inventory()
+        identified = self.identify(checks)
+        for check in checks:
+            match = IDENTITY.fullmatch(check.get("external_id") or "")
+            if check.get("name") == AUDIT_NAME and match:
+                if (int(match[1]), int(match[2])) > (self.config.run_id, self.config.attempt):
+                    raise Superseded("A newer DCO execution superseded this invocation")
+        return identified
+
+    def retire(self, successor):
+        checks = self.inventory()
+        own = self.identify(checks)
+        (run, attempt, digest), state = successor
+        expected = f"dco:v2:{run}:{attempt}:{digest}"
+        newer = []
+        for check in checks:
+            match = IDENTITY.fullmatch(check.get("external_id") or "")
+            if check.get("name") == AUDIT_NAME and match and (int(match[1]), int(match[2])) >= (run, attempt):
+                newer.append(check)
+        if len(newer) != 1 or newer[0]["external_id"] != expected:
+            raise Refused("Newer DCO gate and audit do not agree")
+        winner = newer[0]
+        # The audit can complete just before its terminal status is posted.
+        pending = winner.get("status") == "in_progress" and winner.get("conclusion") is None
+        concluded = winner.get("status") == "completed" and winner.get("conclusion") in ("success", "failure")
+        if not ((state == "pending" and (pending or concluded)) or
+                (concluded and (state == "success") == (winner["conclusion"] == "success"))):
+            raise Refused("Newer DCO audit does not support its gate state")
+        if self.check is None and own is None:
+            return
+        if own is None or self.check is None or own["id"] != self.check["id"]:
+            raise Refused("Superseded audit identity was lost")
+        path = f"repos/{self.github.repository}/check-runs/{own['id']}"
+        current = self.github.api(path)
+        self.validate(current)
+        if current["id"] != own["id"] or current["status"] != own["status"]:
+            raise Refused("Superseded audit changed before retirement")
+        if current["status"] == "completed":
+            return
+        if current["status"] != "in_progress" or current.get("conclusion") is not None or own.get("conclusion") is not None:
+            raise Refused("Superseded audit is not pending")
+        self.check = current
+        self.complete({"status": "completed", "conclusion": "neutral",
+                       "output": self.output("DCO audit superseded",
+                                             f"Superseded by run {run}, attempt {attempt}. No certification issued.")},
+                      retry=False)
 
     def authority(self):
         """Confirm this execution still owns its pending check.
@@ -144,6 +186,9 @@ class Audit:
         self.authority()
         payload = {"status": "completed", "conclusion": conclusion,
                    "output": self.output("DCO certified" if conclusion == "success" else "DCO certification failed", summary)}
+        self.complete(payload)
+
+    def complete(self, payload, *, retry=True):
         path = f"repos/{self.github.repository}/check-runs/{self.check['id']}"
         for attempt in range(2):
             try:
@@ -165,8 +210,8 @@ class Audit:
                 if self.completed(recovered, payload):
                     self.check = recovered
                     return
-                if attempt == 1:
-                    raise Refused("Audit completion could not be confirmed; required DCO gate remains pending") from error
+                if not retry or attempt == 1:
+                    raise Refused("Audit completion could not be confirmed") from error
                 # One identified PATCH retry is idempotent. Reestablish current
                 # execution authority rather than overwriting a newer publisher.
                 self.authority()

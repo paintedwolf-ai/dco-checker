@@ -16,3 +16,7 @@ class Draft(Refused):
 
 class Obsolete(Refused):
     """A newer execution or changed generation superseded this invocation."""
+
+
+class Superseded(Obsolete):
+    """A newer publisher was observed. Retirement requires independent proof."""

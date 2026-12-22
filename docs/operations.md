@@ -93,3 +93,12 @@ observe a real status on the next signed PR before enabling the required context
 Subsequent deliveries must pass both gates, and squash messages retain a matching
 final sign-off. Release qualification of a consumer still pins the exact resulting
 merged SHA rather than substituting self-check evidence for consumer execution.
+
+### Superseded publications
+
+A superseded automatic job can exit successfully without certifying anything.
+The checker revalidates the live target and requires a newer GitHub Actions gate
+and matching audit on that SHA. It closes only its own identified pending audit
+as neutral. The newer publisher owns the required status. Manual dispatches,
+including queue recovery, still fail when superseded. Inspect the required
+status and its linked execution for the certification result.
