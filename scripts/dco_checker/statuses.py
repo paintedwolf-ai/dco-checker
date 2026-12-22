@@ -1,7 +1,7 @@
 """Suite-independent required gate with execution identity and bounded capacity."""
 import re
 import time
-from . import GATE_CONTEXT, Obsolete, Refused, SETTLE_DELAYS
+from . import GATE_CONTEXT, Refused, SETTLE_DELAYS, Superseded
 from .transport import APIError
 
 IDENTITY = re.compile(r"^dco:v2:(\d+):(\d+):([0-9a-f]{64})$")
@@ -40,7 +40,7 @@ class Gate:
             raise Refused("DCO gate response belongs to different evidence or execution")
         return int(match[1]), int(match[2]), match[3]
 
-    def inspect(self):
+    def inventory(self):
         statuses, seen, page = [], set(), 1
         while True:
             nodes = self.github.api(f"repos/{self.github.repository}/commits/{self.sha}/statuses?per_page=100&page={page}")
@@ -51,13 +51,26 @@ class Gate:
                     raise Refused("Invalid or repeated commit status inventory")
                 seen.add(node["id"])
                 if node.get("context") == GATE_CONTEXT:
-                    generation = self.validate(node)
-                    if generation[:2] > (self.config.run_id, self.config.attempt):
-                        raise Obsolete("A newer DCO gate execution superseded this invocation")
-                    statuses.append(node)
+                    statuses.append((self.validate(node), node))
             if len(nodes) < 100:
                 break
             page += 1
+        return statuses
+
+    def successor(self):
+        records = self.inventory()
+        if not records or records[0][0][:2] <= (self.config.run_id, self.config.attempt):
+            raise Refused("No current newer DCO gate")
+        latest = records[0][0]
+        if any(identity[:2] >= latest[:2] and identity != latest for identity, _ in records):
+            raise Refused("Conflicting newer DCO gate identities")
+        return latest, records[0][1]["state"]
+
+    def inspect(self):
+        records = self.inventory()
+        if any(identity[:2] > (self.config.run_id, self.config.attempt) for identity, _ in records):
+            raise Superseded("A newer DCO gate execution superseded this invocation")
+        statuses = [status for _, status in records]
         # GitHub documents reverse chronological ordering; retain that authority.
         self.latest = statuses[0] if statuses else None
         self.listed = statuses

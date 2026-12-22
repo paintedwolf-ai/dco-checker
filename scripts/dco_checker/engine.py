@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import re
-from . import Draft, Obsolete, POLICY_VERSION, Refused
+from . import Draft, Obsolete, POLICY_VERSION, Refused, Superseded
 from .publication import Publication
 from .evidence import SHA
 from .merges import Merges
@@ -195,6 +195,19 @@ def run(github, event_name, event, config, merges=None):
     except Draft as error:
         print(str(error))
         return 1 if event_name == "workflow_dispatch" or publisher is not None else 0
+    except Superseded as error:
+        # Ownership loss never authorizes another write to the shared status.
+        if publisher is None:
+            return 1
+        try:
+            manual = manual_invocation(github, event_name, config, sha)
+            revalidate(github, sha, members, group)
+            publisher.audit.retire(publisher.gate.successor())
+        except (Refused, KeyError, TypeError, ValueError, AttributeError) as failure:
+            print("Cannot verify DCO supersession: " + str(failure))
+            return 1
+        print("No certification issued: " + str(error))
+        return 1 if manual else 0
     except Obsolete as error:
         # A changed PR generation should fail its own pending check, but a newer
         # publisher has priority and prevents writing through reconcile().
@@ -204,6 +217,22 @@ def run(github, event_name, event, config, merges=None):
         return fail(github, publisher, evidence, results, error)
     except (Refused, KeyError, TypeError, ValueError, AttributeError) as error:
         return fail(github, publisher, evidence, results, error)
+
+
+def manual_invocation(github, event_name, config, sha):
+    if event_name != "merge_group":
+        return event_name == "workflow_dispatch"
+    # A recovery workflow may supply a synthesized merge_group event.
+    attempt = github.api(f"repos/{github.repository}/actions/runs/{config.run_id}/attempts/{config.attempt}")
+    if (type(attempt["id"]) is not int or attempt["id"] != config.run_id or
+        type(attempt["run_attempt"]) is not int or attempt["run_attempt"] != config.attempt or
+        attempt["repository"]["full_name"] != github.repository):
+        raise Refused("Cannot identify the original DCO invocation")
+    if attempt["event"] == "workflow_dispatch":
+        return True
+    if attempt["event"] != event_name or attempt["head_sha"] != sha:
+        raise Refused("Unexpected DCO invocation event or target")
+    return False
 
 
 def fail(github, publisher, evidence, results, error):
