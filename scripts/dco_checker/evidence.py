@@ -77,8 +77,8 @@ class GitHub:
         # repository's complete open PR inventory is the authority for every
         # context that can consume a check attached to this SHA. Creation order
         # never changes and the cursor is a position in it: closing a PR moves no
-        # other, and a new one comes last. Every PR open at the last page has
-        # therefore been seen.
+        # other, and a new one comes last. Every PR open throughout has therefore
+        # been seen.
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Refused("Invalid target SHA for open PR inventory")
         found, seen, cursor = [], set(), None

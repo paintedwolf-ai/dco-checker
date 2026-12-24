@@ -1,4 +1,5 @@
 import copy
+import re
 import unittest
 from unittest.mock import Mock
 from dco_checker import Refused
@@ -14,21 +15,30 @@ def page(nodes, total, *, following=None, more=False):
 
 
 class LiveRepository:
-    """Open PRs in creation order; `changes` run between two page reads."""
+    """Open PRs in the order a query asks for; `changes` run between two page reads."""
     def __init__(self, pulls, changes=(), *, size=2):
         self.pulls, self.changes, self.size = {pr['number']: pr for pr in pulls}, list(changes), size
         self.reads = 0
+        self.updated = {number: number for number in self.pulls}
 
     def query(self, body, *, cursor):
         if self.reads and self.changes:
             self.changes.pop(0)(self)
         self.reads += 1
-        remaining = [pr for number, pr in sorted(self.pulls.items()) if number > int(cursor or 0)]
-        nodes, more = copy.deepcopy(remaining[:self.size]), len(remaining) > self.size
-        return page(nodes, len(self.pulls), following=str(nodes[-1]['number']) if nodes else None, more=more)
+        field, direction = re.search(r'orderBy:\{field:(\w+),direction:(\w+)\}', body).groups()
+        sign = {'ASC': 1, 'DESC': -1}[direction]
+        # PR numbers follow creation.
+        places = {number: sign * (number if field == 'CREATED_AT' else self.updated[number]) for number in self.pulls}
+        remaining = sorted((place, number) for number, place in places.items() if cursor is None or place > int(cursor))
+        nodes, more = [copy.deepcopy(self.pulls[number]) for _, number in remaining[:self.size]], len(remaining) > self.size
+        return page(nodes, len(self.pulls), following=str(remaining[:self.size][-1][0]) if nodes else None, more=more)
 
     def open(self, pr):
         self.pulls[pr['number']] = pr
+        self.update(pr['number'])
+
+    def update(self, number):
+        self.updated[number] = 1 + max([100, *self.updated.values()])
 
     def close(self, number):
         self.pulls.pop(number, None)
@@ -62,6 +72,7 @@ class OpenInventoryTests(unittest.TestCase):
             'open': open_other,
             'close a listed PR': lambda live: live.close(1),
             'close an unlisted PR': lambda live: live.close(6),
+            'comment on a listed PR': lambda live: live.update(2),
             'close and open': lambda live: (live.close(1), open_other(live)),
         }
         # Contexts sit on the first, a middle and the last page, with different
@@ -82,7 +93,7 @@ class OpenInventoryTests(unittest.TestCase):
         github.query = Mock(return_value=page([{**pull(1), 'state': 'CLOSED'}, pull(2)], 1))
         self.assertEqual(github.contexts('a' * 40), [pull(2)])
 
-    def test_pr_reopened_behind_the_cursor_is_not_silently_missed(self):
+    def test_reopening_alone_behind_the_cursor_is_refused(self):
         for head in ('a' * 40, 'c' * 40):
             with self.subTest(head=head):
                 live = LiveRepository([pull(number) for number in range(2, 7)],
@@ -97,6 +108,7 @@ class OpenInventoryTests(unittest.TestCase):
             [page([pull(1)], 2)],
             [page([pull(1)], 3, following='next', more=True), page([pull(3)], 3)],
             [page([pull(1)], 2, following='next', more=True), page([pull(1)], 2)],
+            [page([pull(1)], 1, following='next', more=True), page([pull(1)], 1)],
             [page([pull(1)], 2, more=True)],
             [page([], 2, following='next', more=True)],
         ]
