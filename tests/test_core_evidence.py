@@ -1,4 +1,5 @@
 import copy
+import re
 import unittest
 from unittest.mock import Mock
 from dco_checker import Refused
@@ -11,6 +12,36 @@ def pull(number, *, head='a' * 40, base='b' * 40):
 
 def page(nodes, total, *, following=None, more=False):
     return {'pullRequests': dict(nodes=nodes, totalCount=total, pageInfo=dict(endCursor=following, hasNextPage=more))}
+
+
+class LiveRepository:
+    """Open PRs in the order a query asks for; `changes` run between two page reads."""
+    def __init__(self, pulls, changes=(), *, size=2):
+        self.pulls, self.changes, self.size = {pr['number']: pr for pr in pulls}, list(changes), size
+        self.reads = 0
+        self.updated = {number: number for number in self.pulls}
+
+    def query(self, body, *, cursor):
+        if self.reads and self.changes:
+            self.changes.pop(0)(self)
+        self.reads += 1
+        field, direction = re.search(r'orderBy:\{field:(\w+),direction:(\w+)\}', body).groups()
+        sign = {'ASC': 1, 'DESC': -1}[direction]
+        # PR numbers follow creation.
+        places = {number: sign * (number if field == 'CREATED_AT' else self.updated[number]) for number in self.pulls}
+        remaining = sorted((place, number) for number, place in places.items() if cursor is None or place > int(cursor))
+        nodes, more = [copy.deepcopy(self.pulls[number]) for _, number in remaining[:self.size]], len(remaining) > self.size
+        return page(nodes, len(self.pulls), following=str(remaining[:self.size][-1][0]) if nodes else None, more=more)
+
+    def open(self, pr):
+        self.pulls[pr['number']] = pr
+        self.update(pr['number'])
+
+    def update(self, number):
+        self.updated[number] = 1 + max([100, *self.updated.values()])
+
+    def close(self, number):
+        self.pulls.pop(number, None)
 
 
 class OpenInventoryTests(unittest.TestCase):
@@ -33,14 +64,53 @@ class OpenInventoryTests(unittest.TestCase):
         self.assertEqual(github.contexts('a' * 40), [pull(2, base='d' * 40), pull(4)])
         self.assertEqual(github.query.call_args_list[1].kwargs['cursor'], 'next')
 
-    def test_changed_partial_duplicate_and_stalled_inventory_are_refused(self):
+    def test_every_pr_open_throughout_the_listing_is_found_whatever_else_changes(self):
+        target = 'a' * 40
+        def open_other(live): live.open(pull(50, head='c' * 40))
+        steps = {
+            'nothing': lambda live: None,
+            'open': open_other,
+            'close a listed PR': lambda live: live.close(1),
+            'close an unlisted PR': lambda live: live.close(6),
+            'comment on a listed PR': lambda live: live.update(2),
+            'close and open': lambda live: (live.close(1), open_other(live)),
+        }
+        # Contexts sit on the first, a middle and the last page, with different
+        # bases: each base gives the same head another set of commits to certify.
+        contexts = [pull(2, base='d' * 40), pull(4), pull(7, base='e' * 40)]
+        others = [pull(number, head='c' * 40) for number in (1, 3, 5, 6)]
+        for first, before in steps.items():
+            for second, after in steps.items():
+                with self.subTest(first=first, second=second):
+                    live = LiveRepository(contexts + others, [before, after])
+                    github = self.github()
+                    github.query = live.query
+                    self.assertEqual(github.contexts(target), contexts)
+                    self.assertGreater(live.reads, 2)
+
+    def test_pr_closed_while_listed_is_no_context(self):
+        github = self.github()
+        github.query = Mock(return_value=page([{**pull(1), 'state': 'CLOSED'}, pull(2)], 1))
+        self.assertEqual(github.contexts('a' * 40), [pull(2)])
+
+    def test_reopening_alone_behind_the_cursor_is_refused(self):
+        for head in ('a' * 40, 'c' * 40):
+            with self.subTest(head=head):
+                live = LiveRepository([pull(number) for number in range(2, 7)],
+                                      [lambda live: live.open(pull(1, head=head))])
+                github = self.github()
+                github.query = live.query
+                with self.assertRaisesRegex(Refused, 'Incomplete open PR inventory'):
+                    github.contexts('a' * 40)
+
+    def test_omitted_repeated_and_stalled_inventory_are_refused(self):
         cases = [
             [page([pull(1)], 2)],
-            [page([pull(1)], 2, following='next', more=True), page([pull(2)], 3)],
+            [page([pull(1)], 3, following='next', more=True), page([pull(3)], 3)],
             [page([pull(1)], 2, following='next', more=True), page([pull(1)], 2)],
+            [page([pull(1)], 1, following='next', more=True), page([pull(1)], 1)],
             [page([pull(1)], 2, more=True)],
             [page([], 2, following='next', more=True)],
-            [page([pull(1)], 0)],
         ]
         for pages in cases:
             with self.subTest(pages=pages):
@@ -51,7 +121,7 @@ class OpenInventoryTests(unittest.TestCase):
 
     def test_null_invalid_identity_and_malformed_pagination_cannot_certify(self):
         nodes = [None, {**pull(1), 'headRefOid': 'wrong'}, {**pull(1), 'baseRefOid': None},
-                 {**pull(1), 'number': True}, {**pull(1), 'isDraft': 'false'}, {**pull(1), 'state': 'CLOSED'}]
+                 {**pull(1), 'number': True}, {**pull(1), 'isDraft': 'false'}, {**pull(1), 'state': 'open'}]
         for node in nodes:
             github = self.github()
             github.query = Mock(return_value=page([node], 1))

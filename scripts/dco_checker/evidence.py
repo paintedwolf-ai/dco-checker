@@ -75,31 +75,29 @@ class GitHub:
     def contexts(self, sha):
         # Commit-to-PR associations are incomplete for fork heads. The base
         # repository's complete open PR inventory is the authority for every
-        # context that can consume a check attached to this SHA.
+        # context that can consume a check attached to this SHA. Creation order
+        # never changes and the cursor is a position in it: closing a PR moves no
+        # other, and a new one comes last. Every PR open throughout has therefore
+        # been seen.
         if not isinstance(sha, str) or not SHA.fullmatch(sha):
             raise Refused("Invalid target SHA for open PR inventory")
-        found, seen, cursor, total = [], set(), None, None
+        found, seen, cursor = [], set(), None
         while True:
             connection = self.query(
                 "pullRequests(first:100,after:$cursor,states:[OPEN],orderBy:{field:CREATED_AT,direction:ASC}){" +
                 PAGE + " nodes{" + PR_FIELDS + "}}", cursor=cursor)["pullRequests"]
             validate_connection(connection)
-            if total is not None and total != connection["totalCount"]:
-                raise Refused("Open PR inventory changed during pagination")
-            total = connection["totalCount"]
             for node in connection["nodes"]:
                 current = snapshot(node)
-                if current["state"] != "OPEN" or current["number"] in seen:
-                    raise Refused("Closed or repeated PR in open PR inventory")
+                if current["number"] in seen:
+                    raise Refused("Repeated PR in open PR inventory")
                 seen.add(current["number"])
-                if current["headRefOid"] == sha:
+                if current["state"] == "OPEN" and current["headRefOid"] == sha:
                     found.append(current)
-            if len(seen) > total:
-                raise Refused("Open PR inventory exceeds declared count")
             cursor = next_page(connection, cursor)
             if cursor is None:
                 break
-        if len(seen) != total:
+        if len(seen) < connection["totalCount"]:
             raise Refused("Incomplete open PR inventory")
         return sorted(found, key=lambda pr: pr["number"])
 
