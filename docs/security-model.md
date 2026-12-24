@@ -21,6 +21,10 @@ identity. Consistent nonempty PR associations are validated; an empty list is on
 a wakeup for fresh original-commit certification using the complete live open-PR
 inventory at that exact head. No live matching contexts means obsolete work;
 malformed or contradictory associations and incomplete inventory are rejected.
+The inventory is read in creation order from a cursor that marks a position, so
+PRs opened or closed during the read do not affect the contexts of this head.
+Fewer PRs than the last page declares, as after an omission or a PR reopened
+behind the cursor, refuse certification.
 Stale heads are ignored. `workflow_dispatch` is a maintainer-triggered default-branch
 recheck of current live PR state. `merge_group` executes the queue workflow and
 snapshots the protected branch head with the complete GraphQL queue inventory,
